@@ -79,7 +79,7 @@ sealed class MainForm : Form
                 if(size<0 || size>2L*1024*1024*1024) throw new InvalidDataException("File exceeds 2 GB limit.");
                 var digest=meta.GetProperty("sha256").GetString()!;
                 using var dialog=new SaveFileDialog { FileName=name, Title="Save received file" };
-                var choice=DialogResult.Cancel; BeginInvoke(() => { choice=dialog.ShowDialog(this); });
+                var choice=DialogResult.None; BeginInvoke(() => { choice=dialog.ShowDialog(this); });
                 while(choice==DialogResult.None) await Task.Delay(50);
                 if(choice!=DialogResult.OK) { await WriteLine(stream,"{\"ok\":false}"); return; }
                 await WriteLine(stream,"{\"ok\":true}");
