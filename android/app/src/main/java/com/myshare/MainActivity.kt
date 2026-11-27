@@ -45,7 +45,7 @@ class MainActivity : Activity() {
    try {
     val server=ServerSocket(47778)
     thread { while(true) try { val socket=server.accept();thread{receive(socket)} } catch(_:Exception){break} }
-    val udp=DatagramSocket(null).apply{reuseAddress=true;bind(InetSocketAddress(47777))}
+    val udp=MulticastSocket(null).apply{reuseAddress=true;bind(InetSocketAddress(47777))}
     val group=InetAddress.getByName("239.255.77.77")
     udp.joinGroup(group)
     thread {
