@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.content.Context
 import android.net.wifi.WifiManager
 import android.widget.*
+import android.app.AlertDialog
 import java.net.*
 import java.io.*
 import org.json.JSONObject
@@ -63,9 +64,29 @@ class MainActivity : Activity() {
  }
  private var pendingSocket:Socket?=null
  private var pendingMeta:JSONObject?=null
- override fun onActivityResult(requestCode:Int,resultCode:Int,data:android.content.Intent?){super.onActivityResult(requestCode,resultCode,data);if(requestCode==701){val s=pendingSocket;val meta=pendingMeta;if(s==null||meta==null)return;thread{try{val out=s.getOutputStream();out.write("{\"ok\":true}\n".toByteArray());out.flush();val size=meta.getLong("size");val stream=contentResolver.openOutputStream(data!!.data!!)!!;stream.use{var left=size;val b=ByteArray(131072);while(left>0){val n=s.getInputStream().read(b,0,minOf(b.size.toLong(),left).toInt());if(n<0)throw EOFException();it.write(b,0,n);left-=n}};runOnUiThread{Toast.makeText(this,"File received",Toast.LENGTH_LONG).show()}}catch(e:Exception){runOnUiThread{Toast.makeText(this,e.message,Toast.LENGTH_LONG).show()}}finally{s.close();pendingSocket=null;pendingMeta=null}}}}
+ override fun onActivityResult(requestCode:Int,resultCode:Int,data:android.content.Intent?){super.onActivityResult(requestCode,resultCode,data);if(requestCode==702 && resultCode==Activity.RESULT_OK && data?.data!=null){val peer=selectedPeer?:return;sendSelected(data.data!!,peer);selectedPeer=null};if(requestCode==701){val s=pendingSocket;val meta=pendingMeta;if(s==null||meta==null)return;thread{try{val out=s.getOutputStream();out.write("{\"ok\":true}\n".toByteArray());out.flush();val size=meta.getLong("size");val stream=contentResolver.openOutputStream(data!!.data!!)!!;stream.use{var left=size;val b=ByteArray(131072);while(left>0){val n=s.getInputStream().read(b,0,minOf(b.size.toLong(),left).toInt());if(n<0)throw EOFException();it.write(b,0,n);left-=n}};runOnUiThread{Toast.makeText(this,"File received",Toast.LENGTH_LONG).show()}}catch(e:Exception){runOnUiThread{Toast.makeText(this,e.message,Toast.LENGTH_LONG).show()}}finally{s.close();pendingSocket=null;pendingMeta=null}}}}
  private fun chooseFile(peer:Peer){val intent=android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT).apply{addCategory(android.content.Intent.CATEGORY_OPENABLE);type="*/*"};selectedPeer=peer;startActivityForResult(intent,702)}
  private var selectedPeer:Peer?=null
+ private fun sendSelected(uri:android.net.Uri, peer:Peer) {
+  thread {
+   try {
+    val name=uri.lastPathSegment?.substringAfterLast('/') ?: "shared-file"
+    val digest=java.security.MessageDigest.getInstance("SHA-256")
+    contentResolver.openInputStream(uri)!!.use { input -> val b=ByteArray(131072); while(true){val n=input.read(b);if(n<0)break;digest.update(b,0,n)} }
+    val sha=digest.digest().joinToString("") { "%02x".format(it) }
+    val size=contentResolver.openFileDescriptor(uri,"r")!!.use { it.statSize }
+    if(size<0 || size>2147483648L) throw Exception("File exceeds 2 GB")
+    val s=Socket();s.connect(InetSocketAddress(peer.address,peer.port),10000)
+    val out=s.getOutputStream()
+    out.write((JSONObject().put("type","PAIR").put("name",android.os.Build.MODEL).toString()+"\\n").toByteArray());out.flush()
+    if(!JSONObject(readLine(s.getInputStream())).optBoolean("ok")) throw Exception("Connection rejected")
+    out.write((JSONObject().put("name",name).put("size",size).put("sha256",sha).toString()+"\\n").toByteArray());out.flush()
+    if(!JSONObject(readLine(s.getInputStream())).optBoolean("ok")) throw Exception("File not accepted")
+    contentResolver.openInputStream(uri)!!.use { it.copyTo(out,131072) }
+    s.close();runOnUiThread{Toast.makeText(this,"File sent",Toast.LENGTH_LONG).show()}
+   } catch(e:Exception){runOnUiThread{Toast.makeText(this,e.message,Toast.LENGTH_LONG).show()}}
+  }
+ }
  private fun readLine(input:InputStream):String{val out=ByteArrayOutputStream();while(out.size()<8192){val b=input.read();if(b<0)throw EOFException();if(b==10)break;if(b!=13)out.write(b)};return out.toString("UTF-8")}
  override fun onDestroy(){super.onDestroy();try{multicast?.release()}catch(_:Exception){}}
 }
