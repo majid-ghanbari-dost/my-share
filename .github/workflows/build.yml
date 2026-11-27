@@ -25,9 +25,7 @@ jobs:
           java-version: '17'
       - uses: android-actions/setup-android@v3
         with:
-          packages: |
-            platform-tools
-            platforms;android-35
+          packages: 'platforms;android-35'
           accept-android-sdk-licenses: true
       - uses: gradle/actions/setup-gradle@v4
         with:
