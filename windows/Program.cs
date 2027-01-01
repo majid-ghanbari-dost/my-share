@@ -163,7 +163,7 @@ sealed class MainForm : Form
                     transferProgress.Value=100;
                     progressText.Text=$"Received and verified: 100% ({FormatBytes(size)} / {FormatBytes(size)})";
                     openLocation.Visible=true; openLocation.Enabled=true;
-                    MessageBox.Show(this,"File received successfully. Use 'Open saved file location' to show it in Explorer.","My Share");
+                    MessageBox.Show(this,$"File received successfully and saved in {receivedFolder}.","My Share");
                 });
             } catch(Exception ex) { try { BeginInvoke(()=>MessageBox.Show(this,ex.Message,"Transfer failed")); } catch{} }
         }
@@ -174,7 +174,7 @@ sealed class MainForm : Form
         if(peers.SelectedItem is not Peer peer) { MessageBox.Show("Select a device first."); return; }
         using var dialog=new OpenFileDialog(); if(dialog.ShowDialog()!=DialogResult.OK)return;
         var info=new FileInfo(dialog.FileName); if(info.Length>2L*1024*1024*1024){MessageBox.Show("Maximum file size is 2 GB.");return;}
-        send.Enabled=false; openLocation.Visible=false; openLocation.Enabled=false;
+        send.Enabled=false;
         try {
             using var sha=System.Security.Cryptography.SHA256.Create(); using var input=File.OpenRead(dialog.FileName);
             var digest=Convert.ToHexString(await sha.ComputeHashAsync(input)); input.Position=0;
