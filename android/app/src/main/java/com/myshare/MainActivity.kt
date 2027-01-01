@@ -6,6 +6,13 @@ import android.os.Bundle
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.MediaStore
+import android.content.ContentValues
+import android.content.ContentUris
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Environment
+import android.os.Build
 import android.net.wifi.WifiManager
 import android.widget.*
 import java.net.*
@@ -27,7 +34,6 @@ class MainActivity : Activity() {
  private var pendingSocket:Socket?=null
  private var pendingMeta:JSONObject?=null
  private var selectedPeer:Peer?=null
- private var lastReceivedUri:Uri?=null
 
  override fun onCreate(savedInstanceState:Bundle?) {
   super.onCreate(savedInstanceState)
@@ -36,10 +42,10 @@ class MainActivity : Activity() {
   progress=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{max=100;progress=0}
   progressText=TextView(this).apply{text="No transfer in progress"}
   openReceived=Button(this).apply {
-   text="Open received file"
-   isEnabled=false
-   visibility=android.view.View.GONE
-   setOnClickListener{openLastReceived()}
+   text="Open received files"
+   isEnabled=true
+   visibility=android.view.View.VISIBLE
+   setOnClickListener{openReceivedFiles()}
   }
   val list=ListView(this)
   adapter=ArrayAdapter(this,android.R.layout.simple_list_item_1,mutableListOf<String>())
@@ -53,6 +59,7 @@ class MainActivity : Activity() {
   list.setOnItemClickListener { _,_,position,_->chooseFile(peers[position]) }
   val wifi=getSystemService(Context.WIFI_SERVICE) as WifiManager
   multicast=wifi.createMulticastLock("myshare-discovery").apply{setReferenceCounted(true);acquire()}
+  if(Build.VERSION.SDK_INT<29 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)!=PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),703)
   startNetwork()
  }
 
@@ -108,8 +115,10 @@ class MainActivity : Activity() {
  }
 
  private fun receive(socket:Socket) {
+  var destination:Uri?=null
   try {
-   val input=socket.getInputStream();val output=socket.getOutputStream()
+   val input=socket.getInputStream()
+   val output=socket.getOutputStream()
    val req=JSONObject(readLine(input))
    if(req.optString("type")!="PAIR"){socket.close();return}
    val accepted=java.util.concurrent.CountDownLatch(1)
@@ -125,20 +134,41 @@ class MainActivity : Activity() {
    output.write((JSONObject().put("ok",yes).toString()+"\n").toByteArray());output.flush()
    if(!yes){socket.close();return}
    val meta=JSONObject(readLine(input))
-   val size=meta.getLong("size")
-   if(size<0 || size>2147483648L)throw Exception("File exceeds 2 GB")
-   pendingSocket=socket;pendingMeta=meta
-   runOnUiThread {
-    val intent=Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-     addCategory(Intent.CATEGORY_OPENABLE);type="*/*"
-     putExtra(Intent.EXTRA_TITLE,meta.optString("name","received.bin"))
+   val expected=meta.getLong("size")
+   if(expected<0 || expected>2147483648L)throw Exception("File exceeds 2 GB")
+   val name=meta.optString("name","received.bin")
+   val mime=java.net.URLConnection.guessContentTypeFromName(name)?:"application/octet-stream"
+   destination=createReceivedUri(name,mime)
+   val target=contentResolver.openOutputStream(destination!!)?:throw IOException("Could not open receive file")
+   output.write("{\"ok\":true}\n".toByteArray());output.flush()
+   val hash=MessageDigest.getInstance("SHA-256")
+   target.use {
+    var received=0L
+    val buffer=ByteArray(131072)
+    while(received<expected){
+     val n=input.read(buffer,0,minOf(buffer.size.toLong(),expected-received).toInt())
+     if(n<0)throw EOFException()
+     it.write(buffer,0,n);hash.update(buffer,0,n);received+=n
+     showProgress(received,expected,"Receiving")
     }
-    startActivityForResult(intent,701)
    }
-  } catch(e:Exception) {
+   val actual=hash.digest().joinToString(""){"%02x".format(it)}
+   if(!actual.equals(meta.getString("sha256"),true))throw Exception("SHA-256 verification failed")
+   if(Build.VERSION.SDK_INT>=29){
+    val values=ContentValues().apply{put(MediaStore.MediaColumns.IS_PENDING,0)}
+    contentResolver.update(destination!!,values,null,null)
+   }
+   runOnUiThread{
+    progress.isIndeterminate=false;progress.progress=100
+    progressText.text="Received and verified: 100% ("+formatBytes(expected)+" / "+formatBytes(expected)+")"
+    openReceived.isEnabled=true;openReceived.visibility=android.view.View.VISIBLE
+    Toast.makeText(this,"File received and verified",Toast.LENGTH_LONG).show()
+   }
+  }catch(e:Exception){
+   if(destination!=null)try{contentResolver.delete(destination!!,null,null)}catch(_:Exception){}
    try{socket.close()}catch(_:Exception){}
-   runOnUiThread{Toast.makeText(this,e.message,Toast.LENGTH_LONG).show()}
-  }
+   runOnUiThread{progressText.text="Transfer failed";Toast.makeText(this,e.message,Toast.LENGTH_LONG).show()}
+  }finally{try{socket.close()}catch(_:Exception){}}
  }
 
  private fun chooseFile(peer:Peer) {
@@ -193,22 +223,83 @@ class MainActivity : Activity() {
   }
  }
 
- private fun openLastReceived() {
-  val uri=lastReceivedUri?:return
-  try {
-   val mime=contentResolver.getType(uri)?: "*/*"
-   val intent=Intent(Intent.ACTION_VIEW).apply {
-    setDataAndType(uri,mime)
-    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-   }
-   startActivity(Intent.createChooser(intent,"Open received file"))
-  } catch(e:Exception) {
-   Toast.makeText(this,"No app can open this file: "+e.message,Toast.LENGTH_LONG).show()
+ private fun uniqueReceivedName(original:String):String {
+  val safe=java.io.File(original).name.ifBlank{"received.bin"}
+  val names=mutableSetOf<String>()
+  if(Build.VERSION.SDK_INT>=29){
+   contentResolver.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI,arrayOf(MediaStore.MediaColumns.DISPLAY_NAME),MediaStore.MediaColumns.RELATIVE_PATH+"=?",arrayOf(Environment.DIRECTORY_DOWNLOADS+"/MyShare/"),null)?.use{cur->while(cur.moveToNext())names.add(cur.getString(0))}
+  }else{
+   val folder=java.io.File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),"MyShare")
+   folder.listFiles()?.forEach{names.add(it.name)}
   }
+  if(!names.contains(safe))return safe
+  val dot=safe.lastIndexOf('.')
+  val base=if(dot>0)safe.substring(0,dot)else safe
+  val ext=if(dot>0)safe.substring(dot)else ""
+  var index=2
+  while(names.contains(base+" ("+index+")"+ext))index++
+  return base+" ("+index+")"+ext
+ }
+
+ private fun createReceivedUri(name:String,mime:String):Uri {
+  if(Build.VERSION.SDK_INT>=29){
+   val values=ContentValues().apply{
+    put(MediaStore.MediaColumns.DISPLAY_NAME,uniqueReceivedName(name))
+    put(MediaStore.MediaColumns.MIME_TYPE,mime)
+    put(MediaStore.MediaColumns.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS+"/MyShare/")
+    put(MediaStore.MediaColumns.IS_PENDING,1)
+   }
+   return contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,values)?:throw IOException("Could not create Download/MyShare")
+  }
+  if(checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)!=PackageManager.PERMISSION_GRANTED)throw IOException("Storage permission is required to receive files")
+  val folder=java.io.File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),"MyShare")
+  if(!folder.exists()&&!folder.mkdirs())throw IOException("Could not create Download/MyShare")
+  val file=java.io.File(folder,uniqueReceivedName(name))
+  val values=ContentValues().apply{
+   put(MediaStore.MediaColumns.DATA,file.absolutePath)
+   put(MediaStore.MediaColumns.DISPLAY_NAME,file.name)
+   put(MediaStore.MediaColumns.MIME_TYPE,mime)
+  }
+  return contentResolver.insert(MediaStore.Files.getContentUri("external"),values)?:throw IOException("Could not register received file")
+ }
+
+ private data class ReceivedFile(val name:String,val uri:Uri)
+
+ private fun openReceivedFiles(){
+  try{
+   if(Build.VERSION.SDK_INT<29 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)!=PackageManager.PERMISSION_GRANTED){
+    requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),703)
+    Toast.makeText(this,"Allow storage access, then tap Open received files again",Toast.LENGTH_LONG).show()
+    return
+   }
+   val collection=if(Build.VERSION.SDK_INT>=29)MediaStore.Downloads.EXTERNAL_CONTENT_URI else MediaStore.Files.getContentUri("external")
+   val projection=arrayOf(MediaStore.MediaColumns._ID,MediaStore.MediaColumns.DISPLAY_NAME)
+   val selection=if(Build.VERSION.SDK_INT>=29)MediaStore.MediaColumns.RELATIVE_PATH+"=?" else MediaStore.MediaColumns.DATA+" LIKE ?"
+   val folder=java.io.File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),"MyShare").absolutePath
+   val args=if(Build.VERSION.SDK_INT>=29)arrayOf(Environment.DIRECTORY_DOWNLOADS+"/MyShare/") else arrayOf(folder+"/%")
+   val files=mutableListOf<ReceivedFile>()
+   contentResolver.query(collection,projection,selection,args,MediaStore.MediaColumns.DATE_ADDED+" DESC")?.use{cur->
+    while(cur.moveToNext()){
+     val id=cur.getLong(0)
+     val name=cur.getString(1)?:"file"
+     files.add(ReceivedFile(name,ContentUris.withAppendedId(collection,id)))
+    }
+   }
+   if(files.isEmpty()){Toast.makeText(this,"No received files yet",Toast.LENGTH_SHORT).show();return}
+   AlertDialog.Builder(this).setTitle("Received files").setItems(files.map{it.name}.toTypedArray()){_,which->openReceivedFile(files[which].uri)}.setNegativeButton("Close",null).show()
+  }catch(e:Exception){Toast.makeText(this,e.message,Toast.LENGTH_LONG).show()}
+ }
+
+ private fun openReceivedFile(uri:Uri){
+  try{
+   val mime=contentResolver.getType(uri)?:"*/*"
+   val intent=Intent(Intent.ACTION_VIEW).apply{setDataAndType(uri,mime);addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)}
+   startActivity(Intent.createChooser(intent,"Open received file"))
+  }catch(e:Exception){Toast.makeText(this,"No app can open this file: "+e.message,Toast.LENGTH_LONG).show()}
  }
 
  private fun sendSelected(uri:Uri,peer:Peer) {
-  openReceived.isEnabled=false;openReceived.visibility=android.view.View.GONE
+  openReceived.isEnabled=true;openReceived.visibility=android.view.View.VISIBLE
   thread {
    try {
     val name=uri.lastPathSegment?.substringAfterLast('/')?: "shared-file"
