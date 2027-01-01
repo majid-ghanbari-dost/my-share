@@ -21,15 +21,16 @@ sealed class MainForm : Form
     readonly Label status = new() { Text = "Searching on this Wi-Fi…", Dock = DockStyle.Top, Height = 28 };
     readonly ProgressBar transferProgress = new() { Dock = DockStyle.Bottom, Height = 22, Minimum = 0, Maximum = 100 };
     readonly Label progressText = new() { Text = "No transfer in progress", Dock = DockStyle.Bottom, Height = 25, TextAlign = ContentAlignment.MiddleLeft };
-    readonly Button openLocation = new() { Text = "Open saved file location", Dock = DockStyle.Bottom, Height = 36, Visible = false, Enabled = false };
+    readonly Button openLocation = new() { Text = "Open received files", Dock = DockStyle.Bottom, Height = 36, Visible = false, Enabled = false };
     readonly string id = Guid.NewGuid().ToString("N");
     readonly UdpClient discovery = new(47777);
     readonly TcpListener server = new(IPAddress.Any, 47778);
     readonly Dictionary<string, Peer> found = new();
-    string? lastSavedPath;
+    readonly string receivedFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "MyShare");
 
     public MainForm()
     {
+        Directory.CreateDirectory(receivedFolder);
         Text = "My Share"; Width = 440; Height = 560;
         Controls.Add(peers); Controls.Add(send); Controls.Add(openLocation);
         Controls.Add(progressText); Controls.Add(transferProgress); Controls.Add(status);
@@ -62,14 +63,29 @@ sealed class MainForm : Form
 
     void OpenSavedLocation()
     {
-        if (string.IsNullOrWhiteSpace(lastSavedPath) || !File.Exists(lastSavedPath))
+        try
         {
-            MessageBox.Show(this, "The saved file is no longer available.", "My Share");
-            return;
+            Directory.CreateDirectory(receivedFolder);
+            Process.Start(new ProcessStartInfo("explorer.exe", "" + receivedFolder + "") { UseShellExecute = true });
         }
-        Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{lastSavedPath}\"") { UseShellExecute = true });
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, "Could not open received files"); }
     }
 
+    string GetAvailableReceivePath(string fileName)
+    {
+        Directory.CreateDirectory(receivedFolder);
+        var safeName = Path.GetFileName(fileName);
+        if (string.IsNullOrWhiteSpace(safeName)) safeName = "received.bin";
+        var candidate = Path.Combine(receivedFolder, safeName);
+        if (!File.Exists(candidate)) return candidate;
+        var name = Path.GetFileNameWithoutExtension(safeName);
+        var extension = Path.GetExtension(safeName);
+        for (var index = 2; ; index++)
+        {
+            candidate = Path.Combine(receivedFolder, name + " (" + index + ")" + extension);
+            if (!File.Exists(candidate)) return candidate;
+        }
+    }
     async Task StartNetwork()
     {
         try {
@@ -129,16 +145,9 @@ sealed class MainForm : Form
                 var size=meta.RootElement.GetProperty("size").GetInt64();
                 if(size<0 || size>2L*1024*1024*1024) throw new InvalidDataException("File exceeds 2 GB limit.");
                 var digest=meta.RootElement.GetProperty("sha256").GetString()!;
-                string? chosenPath=null;
-                var choiceDone=new TaskCompletionSource<string?>();
-                BeginInvoke(() => {
-                    using var dialog=new SaveFileDialog { FileName=name, Title="Save received file" };
-                    choiceDone.SetResult(dialog.ShowDialog(this)==DialogResult.OK ? dialog.FileName : null);
-                });
-                chosenPath=await choiceDone.Task;
-                if(chosenPath is null) { await WriteLine(stream,"{\"ok\":false}"); return; }
+                var chosenPath = GetAvailableReceivePath(name);
                 await WriteLine(stream,"{\"ok\":true}");
-                using var output=new FileStream(chosenPath,FileMode.Create,FileAccess.Write,FileShare.None);
+                using var output=new FileStream(chosenPath,FileMode.CreateNew,FileAccess.Write,FileShare.None);
                 using var hash=System.Security.Cryptography.SHA256.Create();
                 var buffer=new byte[128*1024]; long remaining=size; long received=0;
                 while(remaining>0) {
@@ -150,7 +159,6 @@ sealed class MainForm : Form
                 }
                 hash.TransformFinalBlock([],0,0);
                 if(!Convert.ToHexString(hash.Hash!).Equals(digest,StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("SHA-256 mismatch.");
-                lastSavedPath=chosenPath;
                 BeginInvoke(() => {
                     transferProgress.Value=100;
                     progressText.Text=$"Received and verified: 100% ({FormatBytes(size)} / {FormatBytes(size)})";
