@@ -21,7 +21,7 @@ sealed class MainForm : Form
     readonly Label status = new() { Text = "Searching on this Wi-Fi…", Dock = DockStyle.Top, Height = 28 };
     readonly ProgressBar transferProgress = new() { Dock = DockStyle.Bottom, Height = 22, Minimum = 0, Maximum = 100 };
     readonly Label progressText = new() { Text = "No transfer in progress", Dock = DockStyle.Bottom, Height = 25, TextAlign = ContentAlignment.MiddleLeft };
-    readonly Button openLocation = new() { Text = "Open received files", Dock = DockStyle.Bottom, Height = 36, Visible = false, Enabled = false };
+    readonly Button openLocation = new() { Text = "Open received files", Dock = DockStyle.Bottom, Height = 36, Visible = true, Enabled = true };
     readonly string id = Guid.NewGuid().ToString("N");
     readonly UdpClient discovery = new(47777);
     readonly TcpListener server = new(IPAddress.Any, 47778);
@@ -66,7 +66,7 @@ sealed class MainForm : Form
         try
         {
             Directory.CreateDirectory(receivedFolder);
-            Process.Start(new ProcessStartInfo("explorer.exe", "" + receivedFolder + "") { UseShellExecute = true });
+            Process.Start(new ProcessStartInfo("explorer.exe") { Arguments = "\"" + receivedFolder + "\"", UseShellExecute = true });
         }
         catch (Exception ex) { MessageBox.Show(this, ex.Message, "Could not open received files"); }
     }
