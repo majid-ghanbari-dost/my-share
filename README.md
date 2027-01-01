@@ -14,7 +14,8 @@ Lightweight, local Wi-Fi file transfer between Windows 11 and Android 8.0+.
 2. Open My Share on both devices.
 3. Wait for the other device to appear.
 4. On the sending device, select the receiving device and choose a file.
-5. On the receiving device, approve the connection and choose where to save the file.
+5. On the receiving device, approve the connection; the file is saved automatically in `Downloads/MyShare`.
+6. Use **Open received files** in the app to browse and open any file previously received.
 
 ## Network
 - UDP multicast discovery: 239.255.77.77:47777 (announcement every 2 seconds).
@@ -29,6 +30,8 @@ Both devices must be on a Wi-Fi network that permits local device-to-device traf
 GitHub Actions builds:
 - `windows-setup`: Windows x64 `setup.exe` (self-contained).
 - `android-apk`: Android debug APK (installable by sideloading).
+
+Received files are stored in `Downloads/MyShare` on Windows and `Download/MyShare` on Android. Android 8–9 requires the legacy storage permission for this public folder; Android 10 and newer use scoped MediaStore access without broad storage permission.
 
 Open the latest successful workflow run under Actions and download the corresponding artifact.
 
