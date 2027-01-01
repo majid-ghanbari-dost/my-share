@@ -130,6 +130,7 @@ sealed class MainForm : Form
 
     async Task HandleIncoming(TcpClient client)
     {
+        string? receivePath = null;
         using(client) {
             try {
                 var stream=client.GetStream(); var line=await ReadLine(stream); using var request=JsonDocument.Parse(line);
@@ -146,6 +147,7 @@ sealed class MainForm : Form
                 if(size<0 || size>2L*1024*1024*1024) throw new InvalidDataException("File exceeds 2 GB limit.");
                 var digest=meta.RootElement.GetProperty("sha256").GetString()!;
                 var chosenPath = GetAvailableReceivePath(name);
+                receivePath = chosenPath;
                 await WriteLine(stream,"{\"ok\":true}");
                 using var output=new FileStream(chosenPath,FileMode.CreateNew,FileAccess.Write,FileShare.None);
                 using var hash=System.Security.Cryptography.SHA256.Create();
@@ -165,7 +167,7 @@ sealed class MainForm : Form
                     openLocation.Visible=true; openLocation.Enabled=true;
                     MessageBox.Show(this,$"File received successfully and saved in {receivedFolder}.","My Share");
                 });
-            } catch(Exception ex) { try { BeginInvoke(()=>MessageBox.Show(this,ex.Message,"Transfer failed")); } catch{} }
+            } catch(Exception ex) { if(receivePath is not null) try { File.Delete(receivePath); } catch { } try { BeginInvoke(()=>MessageBox.Show(this,ex.Message,"Transfer failed")); } catch{} }
         }
     }
 
