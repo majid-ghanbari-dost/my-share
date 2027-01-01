@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.content.ContentValues
 import android.content.ContentUris
 import android.Manifest
@@ -261,31 +262,50 @@ class MainActivity : Activity() {
  private fun sendSelected(uri:Uri,peer:Peer) {
   openReceived.isEnabled=true;openReceived.visibility=android.view.View.VISIBLE
   thread {
+   var cachedFile:java.io.File?=null
    try {
-    val name=uri.lastPathSegment?.substringAfterLast('/')?: "shared-file"
-    val hash=MessageDigest.getInstance("SHA-256")
-    contentResolver.openInputStream(uri)!!.use { input ->
-     val b=ByteArray(131072);while(true){val n=input.read(b);if(n<0)break;hash.update(b,0,n)}
-    }
-    val sha=hash.digest().joinToString(""){"%02x".format(it)}
-    val size=contentResolver.openFileDescriptor(uri,"r")!!.use{it.statSize}
-    if(size<0||size>2147483648L)throw Exception("File size unavailable or exceeds 2 GB")
-    val socket=Socket();socket.connect(InetSocketAddress(peer.address,peer.port),10000)
-    val output=socket.getOutputStream()
-    output.write((JSONObject().put("type","PAIR").put("name",android.os.Build.MODEL).toString()+"\n").toByteArray());output.flush()
-    if(!JSONObject(readLine(socket.getInputStream())).optBoolean("ok"))throw Exception("Connection rejected")
-    output.write((JSONObject().put("name",name).put("size",size).put("sha256",sha).toString()+"\n").toByteArray());output.flush()
-    if(!JSONObject(readLine(socket.getInputStream())).optBoolean("ok"))throw Exception("File not accepted")
-    contentResolver.openInputStream(uri)!!.use { input ->
-     val buffer=ByteArray(131072);var sent=0L
-     while(true) {
-      val n=input.read(buffer);if(n<0)break
-      output.write(buffer,0,n);sent+=n
-      showProgress(sent,size,"Sending")
+    var name=uri.lastPathSegment?.substringAfterLast('/')?: "shared-file"
+    contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use { cursor ->
+     if(cursor.moveToFirst()) {
+      val displayName=cursor.getString(0)
+      if(!displayName.isNullOrBlank()) name=displayName
      }
-     output.flush()
     }
-    socket.close()
+    name=java.io.File(name).name.ifBlank{"shared-file"}
+    cachedFile=java.io.File(cacheDir,"myshare-send-"+java.util.UUID.randomUUID().toString()+".tmp")
+    val hash=MessageDigest.getInstance("SHA-256")
+    var size=0L
+    contentResolver.openInputStream(uri)?.use { input ->
+     java.io.FileOutputStream(cachedFile!!).use { cache ->
+      val buffer=ByteArray(131072)
+      while(true) {
+       val n=input.read(buffer);if(n<0)break
+       size+=n
+       if(size>2147483648L)throw Exception("File exceeds 2 GB")
+       cache.write(buffer,0,n);hash.update(buffer,0,n)
+      }
+      cache.flush()
+     }
+    } ?: throw IOException("Could not read selected file")
+    if(size<=0L)throw IOException("Selected file is empty or could not be read")
+    val sha=hash.digest().joinToString(""){"%02x".format(it)}
+    val socket=Socket();socket.connect(InetSocketAddress(peer.address,peer.port),10000)
+    try {
+     val output=socket.getOutputStream()
+     output.write((JSONObject().put("type","PAIR").put("name",android.os.Build.MODEL).toString()+"\n").toByteArray());output.flush()
+     if(!JSONObject(readLine(socket.getInputStream())).optBoolean("ok"))throw Exception("Connection rejected")
+     output.write((JSONObject().put("name",name).put("size",size).put("sha256",sha).toString()+"\n").toByteArray());output.flush()
+     if(!JSONObject(readLine(socket.getInputStream())).optBoolean("ok"))throw Exception("File not accepted")
+     java.io.FileInputStream(cachedFile!!).use { input ->
+      val buffer=ByteArray(131072);var sent=0L
+      while(true) {
+       val n=input.read(buffer);if(n<0)break
+       output.write(buffer,0,n);sent+=n
+       showProgress(sent,size,"Sending")
+      }
+      output.flush()
+     }
+    } finally { socket.close() }
     runOnUiThread {
      progress.isIndeterminate=false;progress.progress=100
      progressText.text="Sent: 100% (${formatBytes(size)} / ${formatBytes(size)})"
@@ -293,6 +313,8 @@ class MainActivity : Activity() {
     }
    } catch(e:Exception){
     runOnUiThread{progressText.text="Transfer failed";Toast.makeText(this,e.message,Toast.LENGTH_LONG).show()}
+   } finally {
+    try{cachedFile?.delete()}catch(_:Exception){}
    }
   }
  }
