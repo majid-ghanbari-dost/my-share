@@ -30,6 +30,8 @@ class MainActivity : Activity() {
  private lateinit var progress:ProgressBar
  private lateinit var progressText:TextView
  private lateinit var openReceived:Button
+ private lateinit var receivedAdapter:ArrayAdapter<String>
+ private val receivedFiles=mutableListOf<ReceivedFile>()
  private val id=java.util.UUID.randomUUID().toString()
  private var multicast:WifiManager.MulticastLock?=null
  private var selectedPeer:Peer?=null
@@ -41,24 +43,37 @@ class MainActivity : Activity() {
   progress=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{max=100;progress=0}
   progressText=TextView(this).apply{text="No transfer in progress"}
   openReceived=Button(this).apply {
-   text="Browse received files"
+   text="Refresh received files"
    isEnabled=true
    visibility=android.view.View.VISIBLE
-   setOnClickListener{openReceivedFiles()}
+   setOnClickListener{refreshReceivedFiles()}
   }
+  val receivedTitle=TextView(this).apply {
+   text="Received files — Download/MyShare"
+   textSize=16f
+   setPadding(0,12,0,4)
+  }
+  val receivedList=ListView(this)
+  receivedAdapter=ArrayAdapter(this,android.R.layout.simple_list_item_1,mutableListOf<String>())
+  receivedList.adapter=receivedAdapter
   val list=ListView(this)
   adapter=ArrayAdapter(this,android.R.layout.simple_list_item_1,mutableListOf<String>())
   list.adapter=adapter
   layout.addView(status)
   layout.addView(progress,LinearLayout.LayoutParams(-1,32))
   layout.addView(progressText)
+  layout.addView(receivedTitle)
+  layout.addView(receivedList,LinearLayout.LayoutParams(-1,150))
   layout.addView(openReceived)
+  layout.addView(TextView(this).apply{text="Nearby devices — tap one to send a file";setPadding(0,10,0,4)})
   layout.addView(list,LinearLayout.LayoutParams(-1,0,1f))
   setContentView(layout)
+  receivedList.setOnItemClickListener { _,_,position,_->openReceivedFile(receivedFiles[position]) }
   list.setOnItemClickListener { _,_,position,_->chooseFile(peers[position]) }
   val wifi=getSystemService(Context.WIFI_SERVICE) as WifiManager
   multicast=wifi.createMulticastLock("myshare-discovery").apply{setReferenceCounted(true);acquire()}
   if(Build.VERSION.SDK_INT<29 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)!=PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE,Manifest.permission.WRITE_EXTERNAL_STORAGE),703)
+  refreshReceivedFiles()
   startNetwork()
  }
 
@@ -161,6 +176,7 @@ class MainActivity : Activity() {
     progress.isIndeterminate=false;progress.progress=100
     progressText.text="Received and verified: 100% ("+formatBytes(expected)+" / "+formatBytes(expected)+")"
     openReceived.isEnabled=true;openReceived.visibility=android.view.View.VISIBLE
+    refreshReceivedFiles()
     Toast.makeText(this,"File received and verified",Toast.LENGTH_LONG).show()
    }
   }catch(e:Exception){
@@ -226,18 +242,11 @@ class MainActivity : Activity() {
 
  private data class ReceivedFile(val name:String,val uri:Uri,val size:Long,val mime:String)
 
- private fun openReceivedFiles(){
+ private fun refreshReceivedFiles(){
   try{
-   if(Build.VERSION.SDK_INT<29 && (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)!=PackageManager.PERMISSION_GRANTED || checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)!=PackageManager.PERMISSION_GRANTED)){
-    requestPermissions(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE,Manifest.permission.WRITE_EXTERNAL_STORAGE),703)
-    Toast.makeText(this,"Allow storage access, then tap Browse received files again",Toast.LENGTH_LONG).show()
-    return
-   }
-
-   // Query the shared Files collection on every Android version. On Android 10+
-   // constrain the query to the exact public Download/MyShare relative path and
-   // exclude rows that are still pending/incomplete.
-   val collection=MediaStore.Files.getContentUri("external")
+   val collection=if(Build.VERSION.SDK_INT>=29)
+    MediaStore.Downloads.EXTERNAL_CONTENT_URI
+   else MediaStore.Files.getContentUri("external")
    val projection=arrayOf(
     MediaStore.MediaColumns._ID,
     MediaStore.MediaColumns.DISPLAY_NAME,
@@ -251,7 +260,7 @@ class MainActivity : Activity() {
    val args=if(Build.VERSION.SDK_INT>=29)
     arrayOf(Environment.DIRECTORY_DOWNLOADS+"/MyShare/")
    else arrayOf(folder+"/%")
-   val files=mutableListOf<ReceivedFile>()
+   val found=mutableListOf<ReceivedFile>()
    contentResolver.query(collection,projection,selection,args,MediaStore.MediaColumns.DATE_ADDED+" DESC")?.use{cur->
     val idColumn=cur.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
     val nameColumn=cur.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
@@ -264,26 +273,23 @@ class MainActivity : Activity() {
      val mime=cur.getString(mimeColumn)?.takeIf{it.isNotBlank()}
       ?:java.net.URLConnection.guessContentTypeFromName(name)
       ?:"application/octet-stream"
-     files.add(ReceivedFile(name,ContentUris.withAppendedId(collection,id),size,mime))
+     found.add(ReceivedFile(name,ContentUris.withAppendedId(collection,id),size,mime))
     }
    }
-
-   if(files.isEmpty()){
-    AlertDialog.Builder(this)
-     .setTitle("Download/MyShare")
-     .setMessage("No received files were found in the MyShare folder.\n\nReceived files will appear here with their real file names.")
-     .setPositiveButton("OK",null)
-     .show()
-    return
+   receivedFiles.clear()
+   receivedFiles.addAll(found)
+   receivedAdapter.clear()
+   if(found.isEmpty()){
+    receivedAdapter.add("No received files yet. Files will appear here after a transfer.")
+   }else{
+    found.forEach{receivedAdapter.add(it.name+"   •   "+formatBytes(it.size))}
    }
-
-   val labels=files.map{file->file.name+"   •   "+formatBytes(file.size)}
-   AlertDialog.Builder(this)
-    .setTitle("Files in Download/MyShare")
-    .setItems(labels.toTypedArray()){_,which->openReceivedFile(files[which])}
-    .setNegativeButton("Close",null)
-    .show()
+   receivedAdapter.notifyDataSetChanged()
   }catch(e:Exception){
+   receivedFiles.clear()
+   receivedAdapter.clear()
+   receivedAdapter.add("Could not load received files: "+(e.message?: "unknown error"))
+   receivedAdapter.notifyDataSetChanged()
    Toast.makeText(this,"Could not read Download/MyShare: "+e.message,Toast.LENGTH_LONG).show()
   }
  }
@@ -294,9 +300,9 @@ class MainActivity : Activity() {
     setDataAndType(file.uri,file.mime)
     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
    }
-   // The app's own list is the file picker; Android resolves only the final
-   // open action to an installed viewer.
    startActivity(intent)
+  }catch(e:android.content.ActivityNotFoundException){
+   Toast.makeText(this,"No installed app can open "+file.name+" ("+file.mime+"). Install a compatible viewer.",Toast.LENGTH_LONG).show()
   }catch(e:Exception){
    Toast.makeText(this,"Could not open "+file.name+": "+e.message,Toast.LENGTH_LONG).show()
   }
