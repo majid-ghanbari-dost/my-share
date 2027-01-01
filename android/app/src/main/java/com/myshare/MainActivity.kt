@@ -57,7 +57,7 @@ class MainActivity : Activity() {
   list.setOnItemClickListener { _,_,position,_->chooseFile(peers[position]) }
   val wifi=getSystemService(Context.WIFI_SERVICE) as WifiManager
   multicast=wifi.createMulticastLock("myshare-discovery").apply{setReferenceCounted(true);acquire()}
-  if(Build.VERSION.SDK_INT<29 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)!=PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),703)
+  if(Build.VERSION.SDK_INT<29 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)!=PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE,Manifest.permission.WRITE_EXTERNAL_STORAGE),703)
   startNetwork()
  }
 
@@ -211,7 +211,7 @@ class MainActivity : Activity() {
    }
    return contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,values)?:throw IOException("Could not create Download/MyShare")
   }
-  if(checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)!=PackageManager.PERMISSION_GRANTED)throw IOException("Storage permission is required to receive files")
+  if(checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)!=PackageManager.PERMISSION_GRANTED || checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)!=PackageManager.PERMISSION_GRANTED)throw IOException("Storage permission is required to receive files")
   val folder=java.io.File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),"MyShare")
   if(!folder.exists()&&!folder.mkdirs())throw IOException("Could not create Download/MyShare")
   val file=java.io.File(folder,uniqueReceivedName(name))
@@ -227,7 +227,7 @@ class MainActivity : Activity() {
 
  private fun openReceivedFiles(){
   try{
-   if(Build.VERSION.SDK_INT<29 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)!=PackageManager.PERMISSION_GRANTED){
+   if(Build.VERSION.SDK_INT<29 && (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)!=PackageManager.PERMISSION_GRANTED || checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)!=PackageManager.PERMISSION_GRANTED)){
     requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),703)
     Toast.makeText(this,"Allow storage access, then tap Open received files again",Toast.LENGTH_LONG).show()
     return
