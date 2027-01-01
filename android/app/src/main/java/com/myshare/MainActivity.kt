@@ -31,8 +31,6 @@ class MainActivity : Activity() {
  private lateinit var openReceived:Button
  private val id=java.util.UUID.randomUUID().toString()
  private var multicast:WifiManager.MulticastLock?=null
- private var pendingSocket:Socket?=null
- private var pendingMeta:JSONObject?=null
  private var selectedPeer:Peer?=null
 
  override fun onCreate(savedInstanceState:Bundle?) {
@@ -182,44 +180,6 @@ class MainActivity : Activity() {
   if(requestCode==702) {
    val peer=selectedPeer;selectedPeer=null
    if(resultCode==Activity.RESULT_OK && data?.data!=null && peer!=null) sendSelected(data.data!!,peer)
-  }
-  if(requestCode==701) {
-   val socket=pendingSocket;val meta=pendingMeta
-   pendingSocket=null;pendingMeta=null
-   if(socket==null||meta==null)return
-   if(resultCode!=Activity.RESULT_OK||data?.data==null) {
-    try{socket.getOutputStream().write("{\"ok\":false}\n".toByteArray());socket.close()}catch(_:Exception){}
-    return
-   }
-   val destination=data.data!!
-   thread {
-    try {
-     val output=socket.getOutputStream()
-     output.write("{\"ok\":true}\n".toByteArray());output.flush()
-     val expected=meta.getLong("size")
-     val hash=MessageDigest.getInstance("SHA-256")
-     contentResolver.openOutputStream(destination)?.use {
-      var received=0L;val buffer=ByteArray(131072)
-      while(received<expected) {
-       val n=socket.getInputStream().read(buffer,0,minOf(buffer.size.toLong(),expected-received).toInt())
-       if(n<0)throw EOFException()
-       it.write(buffer,0,n);hash.update(buffer,0,n);received+=n
-       showProgress(received,expected,"Receiving")
-      }
-     } ?: throw IOException("Could not open the selected save location")
-     val actual=hash.digest().joinToString(""){"%02x".format(it)}
-     if(!actual.equals(meta.getString("sha256"),true))throw Exception("SHA-256 verification failed")
-     lastReceivedUri=destination
-     runOnUiThread {
-      progress.isIndeterminate=false;progress.progress=100
-      progressText.text="Received and verified: 100% (${formatBytes(expected)} / ${formatBytes(expected)})"
-      openReceived.isEnabled=true;openReceived.visibility=android.view.View.VISIBLE
-      Toast.makeText(this,"File received and verified",Toast.LENGTH_LONG).show()
-     }
-    } catch(e:Exception){
-     runOnUiThread{progressText.text="Transfer failed";Toast.makeText(this,e.message,Toast.LENGTH_LONG).show()}
-    } finally{try{socket.close()}catch(_:Exception){}}
-   }
   }
  }
 
