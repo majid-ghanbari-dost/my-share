@@ -61,7 +61,7 @@ class MainActivity : Activity() {
    val percent=if(total>0)((done*100L/total).coerceIn(0,100)).toInt() else 0
    progress.isIndeterminate=total<=0
    progress.progress=percent
-   progressText.text=if(total>0)"$label: $percent%  (\${formatBytes(done)} / \${formatBytes(total)})" else label
+   progressText.text=if(total>0)"$label: $percent%  (${formatBytes(done)} / ${formatBytes(total)})" else label
   }
  }
 
@@ -182,7 +182,7 @@ class MainActivity : Activity() {
      lastReceivedUri=destination
      runOnUiThread {
       progress.isIndeterminate=false;progress.progress=100
-      progressText.text="Received and verified: 100% (\${formatBytes(expected)} / \${formatBytes(expected)})"
+      progressText.text="Received and verified: 100% (${formatBytes(expected)} / ${formatBytes(expected)})"
       openReceived.isEnabled=true;openReceived.visibility=android.view.View.VISIBLE
       Toast.makeText(this,"File received and verified",Toast.LENGTH_LONG).show()
      }
@@ -237,7 +237,7 @@ class MainActivity : Activity() {
     socket.close()
     runOnUiThread {
      progress.isIndeterminate=false;progress.progress=100
-     progressText.text="Sent: 100% (\${formatBytes(size)} / \${formatBytes(size)})"
+     progressText.text="Sent: 100% (${formatBytes(size)} / ${formatBytes(size)})"
      Toast.makeText(this,"File sent",Toast.LENGTH_LONG).show()
     }
    } catch(e:Exception){
