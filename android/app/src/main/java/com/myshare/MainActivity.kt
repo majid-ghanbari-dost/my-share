@@ -41,7 +41,7 @@ class MainActivity : Activity() {
   progress=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{max=100;progress=0}
   progressText=TextView(this).apply{text="No transfer in progress"}
   openReceived=Button(this).apply {
-   text="Open received files"
+   text="Browse received files"
    isEnabled=true
    visibility=android.view.View.VISIBLE
    setOnClickListener{openReceivedFiles()}
@@ -224,39 +224,82 @@ class MainActivity : Activity() {
   return contentResolver.insert(MediaStore.Files.getContentUri("external"),values)?:throw IOException("Could not register received file")
  }
 
- private data class ReceivedFile(val name:String,val uri:Uri)
+ private data class ReceivedFile(val name:String,val uri:Uri,val size:Long,val mime:String)
 
  private fun openReceivedFiles(){
   try{
    if(Build.VERSION.SDK_INT<29 && (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)!=PackageManager.PERMISSION_GRANTED || checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)!=PackageManager.PERMISSION_GRANTED)){
-    requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),703)
-    Toast.makeText(this,"Allow storage access, then tap Open received files again",Toast.LENGTH_LONG).show()
+    requestPermissions(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE,Manifest.permission.WRITE_EXTERNAL_STORAGE),703)
+    Toast.makeText(this,"Allow storage access, then tap Browse received files again",Toast.LENGTH_LONG).show()
     return
    }
-   val collection=if(Build.VERSION.SDK_INT>=29)MediaStore.Downloads.EXTERNAL_CONTENT_URI else MediaStore.Files.getContentUri("external")
-   val projection=arrayOf(MediaStore.MediaColumns._ID,MediaStore.MediaColumns.DISPLAY_NAME)
-   val selection=if(Build.VERSION.SDK_INT>=29)MediaStore.MediaColumns.RELATIVE_PATH+"=?" else MediaStore.MediaColumns.DATA+" LIKE ?"
+
+   // Query the shared Files collection on every Android version. On Android 10+
+   // constrain the query to the exact public Download/MyShare relative path and
+   // exclude rows that are still pending/incomplete.
+   val collection=MediaStore.Files.getContentUri("external")
+   val projection=arrayOf(
+    MediaStore.MediaColumns._ID,
+    MediaStore.MediaColumns.DISPLAY_NAME,
+    MediaStore.MediaColumns.SIZE,
+    MediaStore.MediaColumns.MIME_TYPE
+   )
+   val selection=if(Build.VERSION.SDK_INT>=29)
+    MediaStore.MediaColumns.RELATIVE_PATH+"=? AND "+MediaStore.MediaColumns.IS_PENDING+"=0"
+   else MediaStore.MediaColumns.DATA+" LIKE ?"
    val folder=java.io.File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),"MyShare").absolutePath
-   val args=if(Build.VERSION.SDK_INT>=29)arrayOf(Environment.DIRECTORY_DOWNLOADS+"/MyShare/") else arrayOf(folder+"/%")
+   val args=if(Build.VERSION.SDK_INT>=29)
+    arrayOf(Environment.DIRECTORY_DOWNLOADS+"/MyShare/")
+   else arrayOf(folder+"/%")
    val files=mutableListOf<ReceivedFile>()
    contentResolver.query(collection,projection,selection,args,MediaStore.MediaColumns.DATE_ADDED+" DESC")?.use{cur->
+    val idColumn=cur.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+    val nameColumn=cur.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+    val sizeColumn=cur.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+    val mimeColumn=cur.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
     while(cur.moveToNext()){
-     val id=cur.getLong(0)
-     val name=cur.getString(1)?:"file"
-     files.add(ReceivedFile(name,ContentUris.withAppendedId(collection,id)))
+     val id=cur.getLong(idColumn)
+     val name=cur.getString(nameColumn)?.takeIf{it.isNotBlank()}?: "Unnamed file"
+     val size=if(cur.isNull(sizeColumn))0L else cur.getLong(sizeColumn)
+     val mime=cur.getString(mimeColumn)?.takeIf{it.isNotBlank()}
+      ?:java.net.URLConnection.guessContentTypeFromName(name)
+      ?:"application/octet-stream"
+     files.add(ReceivedFile(name,ContentUris.withAppendedId(collection,id),size,mime))
     }
    }
-   if(files.isEmpty()){Toast.makeText(this,"No received files yet",Toast.LENGTH_SHORT).show();return}
-   AlertDialog.Builder(this).setTitle("Received files").setItems(files.map{it.name}.toTypedArray()){_,which->openReceivedFile(files[which].uri)}.setNegativeButton("Close",null).show()
-  }catch(e:Exception){Toast.makeText(this,e.message,Toast.LENGTH_LONG).show()}
+
+   if(files.isEmpty()){
+    AlertDialog.Builder(this)
+     .setTitle("Download/MyShare")
+     .setMessage("No received files were found in the MyShare folder.\n\nReceived files will appear here with their real file names.")
+     .setPositiveButton("OK",null)
+     .show()
+    return
+   }
+
+   val labels=files.map{file->file.name+"   •   "+formatBytes(file.size)}
+   AlertDialog.Builder(this)
+    .setTitle("Files in Download/MyShare")
+    .setItems(labels.toTypedArray()){_,which->openReceivedFile(files[which])}
+    .setNegativeButton("Close",null)
+    .show()
+  }catch(e:Exception){
+   Toast.makeText(this,"Could not read Download/MyShare: "+e.message,Toast.LENGTH_LONG).show()
+  }
  }
 
- private fun openReceivedFile(uri:Uri){
+ private fun openReceivedFile(file:ReceivedFile){
   try{
-   val mime=contentResolver.getType(uri)?:"*/*"
-   val intent=Intent(Intent.ACTION_VIEW).apply{setDataAndType(uri,mime);addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)}
-   startActivity(Intent.createChooser(intent,"Open received file"))
-  }catch(e:Exception){Toast.makeText(this,"No app can open this file: "+e.message,Toast.LENGTH_LONG).show()}
+   val intent=Intent(Intent.ACTION_VIEW).apply{
+    setDataAndType(file.uri,file.mime)
+    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+   }
+   // The app's own list is the file picker; Android resolves only the final
+   // open action to an installed viewer.
+   startActivity(intent)
+  }catch(e:Exception){
+   Toast.makeText(this,"Could not open "+file.name+": "+e.message,Toast.LENGTH_LONG).show()
+  }
  }
 
  private fun sendSelected(uri:Uri,peer:Peer) {
